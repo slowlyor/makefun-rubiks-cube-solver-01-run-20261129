@@ -11,9 +11,16 @@
 // 22 moves and tightens the cap every time a shorter solution turns up,
 // until the node budget is spent. The budget counts search nodes, never the
 // wall clock, so two runs of the same program answer byte-identically.
+//
+// Phase 1 is pruned by three pair distances at once — (flip, slice),
+// (twist, slice) and (flip, twist) — the third being independent of the
+// slice, so branches the slice tables alone would still walk get cut.
+// The hot loops hoist each coordinate's table base (coord * 18) once per
+// node instead of recomputing it for every candidate move, and the distance
+// bounds are inlined comparisons rather than Math.max calls.
 
 import {
-  N_SLICE, cornerParity, frToBrOf, twistOf, flipOf, urToUlOf,
+  N_SLICE, N_TWIST, cornerParity, frToBrOf, twistOf, flipOf, urToUlOf,
   ubToDfOf, urfToDlfOf, type MoveTables,
 } from './coords.ts';
 import { MOVES2, NEXT1, NEXT2, type PruningTables } from './tables.ts';
@@ -29,14 +36,22 @@ export function makeSolver(tables: MoveTables, pruning: PruningTables): Solver {
   const T = tables;
   const P = pruning;
 
-  const dist1 = (flip: number, twist: number, slice: number): number =>
-    Math.max(P.sliceFlip[flip * N_SLICE + slice], P.sliceTwist[twist * N_SLICE + slice]);
+  // Phase-1 lower bound: the largest of the three pair distances.
+  const dist1 = (flip: number, twist: number, slice: number): number => {
+    let d = P.sliceFlip[flip * N_SLICE + slice];
+    const d2 = P.sliceTwist[twist * N_SLICE + slice];
+    if (d2 > d) d = d2;
+    const d3 = P.flipTwist[flip * N_TWIST + twist];
+    if (d3 > d) d = d3;
+    return d;
+  };
 
-  const dist2 = (urToDf: number, urfToDlf: number, slicePerm: number, parity: number): number =>
-    Math.max(
-      P.sliceUrd[(urToDf * 24 + slicePerm) * 2 + parity],
-      P.sliceUrf[(urfToDlf * 24 + slicePerm) * 2 + parity],
-    );
+  // Phase-2 lower bound: the larger of the two corner/edge pair distances.
+  const dist2 = (urToDf: number, urfToDlf: number, slicePerm: number, parity: number): number => {
+    const a = P.sliceUrd[(urToDf * 24 + slicePerm) * 2 + parity];
+    const b = P.sliceUrf[(urfToDlf * 24 + slicePerm) * 2 + parity];
+    return a > b ? a : b;
+  };
 
   function solve(cube: import('./cube.ts').Cubie, nodeBudget: number): { moves: number[] | null; nodes: number } {
     const flip0 = flipOf(cube);
@@ -65,14 +80,17 @@ export function makeSolver(tables: MoveTables, pruning: PruningTables): Solver {
       if (togo === 0) return dist2(urToDf, urfToDlf, frToBr, parity) === 0;
       if (dist2(urToDf, urfToDlf, frToBr, parity) > togo) return false;
       const next = NEXT2[last];
+      const urToDfBase = urToDf * 18;
+      const urfToDlfBase = urfToDlf * 18;
+      const frToBrBase = frToBr * 18;
       for (let k = 0; k < next.length; k++) {
         const m = next[k];
         path[depth] = m;
         if (
           phase2(
             depth + 1, togo - 1,
-            T.urToDf[urToDf * 18 + m], T.urfToDlf[urfToDlf * 18 + m],
-            T.frToBr[frToBr * 18 + m], parity ^ (m % 3 === 1 ? 0 : 1), (m / 3) | 0,
+            T.urToDf[urToDfBase + m], T.urfToDlf[urfToDlfBase + m],
+            T.frToBr[frToBrBase + m], parity ^ (m % 3 === 1 ? 0 : 1), (m / 3) | 0,
           )
         ) {
           return true;
@@ -128,13 +146,16 @@ export function makeSolver(tables: MoveTables, pruning: PruningTables): Solver {
       }
       if (dist1(flip, twist, slice) > togo) return;
       const next = NEXT1[last];
+      const flipBase = flip * 18;
+      const twistBase = twist * 18;
+      const sliceBase = slice * 18;
       for (let k = 0; k < next.length; k++) {
         const m = next[k];
         path[depth] = m;
         phase1(
           depth + 1, togo - 1,
-          T.flip[flip * 18 + m], T.twist[twist * 18 + m],
-          T.slice[slice * 18 + m], (m / 3) | 0,
+          T.flip[flipBase + m], T.twist[twistBase + m],
+          T.slice[sliceBase + m], (m / 3) | 0,
         );
         if (stop) return;
       }

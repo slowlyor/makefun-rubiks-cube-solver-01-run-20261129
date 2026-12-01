@@ -12,14 +12,17 @@ make.fun's "Build the best Rubik's Cube solver, 29 November 2026" bounty
 facelet strings, Kociemba order U,R,F,D,L,B) and writes a solution for each
 to `/output/<id>/solution.txt`, in the half-turn metric. It implements
 Herbert Kociemba's two-phase algorithm with its own pruning tables, built at
-startup by breadth-first search, and keeps searching within a fixed
-node budget for the shortest solution it can find — well under the 60-second
-wall for the whole set, and byte-identical across runs because the budget
-counts search nodes, never the clock. Every solution is verified by replay
-before it is written out.
+startup by breadth-first search — including a (flip, twist) pair table on
+top of the classic slice pairs — and keeps searching within a fixed
+node budget for the shortest solution it can find, then spends staged deep
+searches on the longest solutions (re-solving them on every axis, where a
+different axis can jump several moves shorter once its phase-1 depth level
+completes). Well under the 60-second wall for the whole set, and
+byte-identical across runs because the budget counts search nodes, never
+the clock. Every solution is verified by replay before it is written out.
 
-On the kit's practice set it scores **670,078** (house baseline: 564,967),
-with solutions of 16–20 moves against pars of 14–16.
+On the kit's practice set it scores **774,055** (house baseline: 564,967),
+with solutions of 15–19 moves against pars of 14–16.
 
 ## Layout
 

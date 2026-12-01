@@ -1,13 +1,24 @@
 // main.ts — the entry point. Reads every cube under /input/<id>/cube.txt,
 // solves it with the two-phase search on all three axes (each axis is the
 // same search in a relabelled coordinate system, so the three runs find
-// different solutions and the shortest wins), then spends one deep search
-// on the cube whose solution came out longest, and writes
-// /output/<id>/solution.txt, verifying every answer by replay.
+// different solutions and the shortest wins), then spends deep searches on
+// the cubes whose solutions came out longest — those have the most room to
+// shorten — and writes /output/<id>/solution.txt, verifying every answer
+// by replay.
 //
 // Every budget counts nodes, never the wall clock, so two runs answer
 // byte-identically. No clock, environment, network or file outside /input,
 // /output and this program is read.
+//
+// Budget plan (measured on the kit practice set; the pass budget is the
+// cheapest that still finds every pass solution, so the deep stages get
+// the rest of the wall):
+//   pass   12M nodes per cube per axis — finds the same lengths as 25M
+//   deep 1 the two longest cubes, all three axes at 50M each: the axis
+//          that looks worst in the pass can be the one that jumps furthest
+//          once its phase-1 depth level completes
+//   deep 2 the next longest cube, all three axes at 100M each
+//   deep 3 the next longest cube, its best axis at 50M
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,14 +33,15 @@ import { AXES, axisTransform, invertSigma } from './orient.ts';
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-/** Search nodes spent on one cube on one axis. */
-const NODES_PER_AXIS = 25000000;
-/** Search nodes for the one deep re-solve of the longest solution. The
- *  thresholds at which a shorter solution turns up vary a lot from cube to
- *  cube (measured 50M-200M on the practice set); 100M catches most of them
- *  while holding the whole run near 42s. (A 150M deep budget was tried in
- *  the second pass: same practice score, ~45s, so it was not kept.) */
-const NODES_DEEP = 100000000;
+/** Search nodes spent on one cube on one axis in the pass. */
+const NODES_PER_AXIS = 12000000;
+/** Deep stage 1: nodes per axis, and how many of the longest cubes it covers. */
+const DEEP1_NODES = 50000000;
+const DEEP1_COUNT = 2;
+/** Deep stage 2: nodes per axis for the next longest cube. */
+const DEEP2_NODES = 100000000;
+/** Deep stage 3: nodes on the best axis for the next longest cube. */
+const DEEP3_NODES = 50000000;
 
 const moveTables = buildMoveTables();
 const pruning = buildPruningTables(moveTables);
@@ -56,6 +68,24 @@ function solveOnAxis(cube: Cubie, facelets: string, axis: number, nodes: number)
   return mapped;
 }
 
+/** Solves the cube on all three axes and keeps the shortest solution. */
+function solveOnAllAxes(cube: Cubie, facelets: string, nodes: number): Solved | null {
+  let cur: Solved | null = null;
+  for (let axis = 0; axis < AXES.length; axis++) {
+    const moves = solveOnAxis(cube, facelets, axis, nodes);
+    if (moves === null) throw new Error(`deep: no solution on axis ${axis}`);
+    if (cur === null || moves.length < cur.moves.length) cur = { moves, axis };
+  }
+  return cur;
+}
+
+/** The ids of the `count` longest current solutions, longest first. */
+function longestIds(best: Map<string, Solved>, count: number): string[] {
+  return [...best.keys()]
+    .sort((a, b) => best.get(b)!.moves.length - best.get(a)!.moves.length)
+    .slice(0, count);
+}
+
 const ids = readdirSync(I).sort();
 const faceletsById = new Map<string, string>();
 const cubes = new Map<string, Cubie>();
@@ -71,29 +101,37 @@ const best = new Map<string, Solved>();
 for (const id of ids) {
   const cube = cubes.get(id)!;
   const facelets = faceletsById.get(id)!;
-  let cur: Solved | null = null;
-  for (let axis = 0; axis < AXES.length; axis++) {
-    const moves = solveOnAxis(cube, facelets, axis, NODES_PER_AXIS);
-    if (moves === null) throw new Error(`${id}: no solution found on axis ${axis}`);
-    if (cur === null || moves.length < cur.moves.length) cur = { moves, axis };
-  }
-  best.set(id, cur);
+  const solved = solveOnAllAxes(cube, facelets, NODES_PER_AXIS);
+  if (solved === null) throw new Error(`${id}: no solution found`);
+  best.set(id, solved);
 }
 
-// Deep pass: the longest solution has the most room to shorten, so re-solve
-// its best axis with a much larger budget and keep whichever is shorter.
-let worstId: string | null = null;
-for (const id of ids) {
+// Deep stage 1: the two longest solutions, re-solved on every axis.
+for (const id of longestIds(best, DEEP1_COUNT)) {
+  const cube = cubes.get(id)!;
+  const facelets = faceletsById.get(id)!;
   const cur = best.get(id)!;
-  if (worstId === null || cur.moves.length > best.get(worstId)!.moves.length) worstId = id;
+  const deep = solveOnAllAxes(cube, facelets, DEEP1_NODES);
+  if (deep !== null && deep.moves.length < cur.moves.length) best.set(id, deep);
 }
-if (worstId !== null) {
-  const cube = cubes.get(worstId)!;
-  const facelets = faceletsById.get(worstId)!;
-  const cur = best.get(worstId)!;
-  const deep = solveOnAxis(cube, facelets, cur.axis, NODES_DEEP);
+
+// Deep stage 2: the next longest solution, re-solved on every axis deeper.
+for (const id of longestIds(best, 1)) {
+  const cube = cubes.get(id)!;
+  const facelets = faceletsById.get(id)!;
+  const cur = best.get(id)!;
+  const deep = solveOnAllAxes(cube, facelets, DEEP2_NODES);
+  if (deep !== null && deep.moves.length < cur.moves.length) best.set(id, deep);
+}
+
+// Deep stage 3: the next longest solution, re-solved on its best axis.
+for (const id of longestIds(best, 1)) {
+  const cube = cubes.get(id)!;
+  const facelets = faceletsById.get(id)!;
+  const cur = best.get(id)!;
+  const deep = solveOnAxis(cube, facelets, cur.axis, DEEP3_NODES);
   if (deep !== null && deep.length < cur.moves.length) {
-    best.set(worstId, { moves: deep, axis: cur.axis });
+    best.set(id, { moves: deep, axis: cur.axis });
   }
 }
 
